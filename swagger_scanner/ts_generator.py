@@ -1,10 +1,11 @@
 """Generate TypeScript interfaces from parsed schemas."""
 
+from __future__ import annotations
+
 import re
 from collections import defaultdict
 
 from .parser import Schema, SchemaProperty
-
 
 DEFAULT_DATA_ONLY_EXCLUDE_PATTERNS = (
     r"^ApiError$",
@@ -150,6 +151,8 @@ def filter_data_only_schemas(schemas: dict[str, Schema]) -> dict[str, Schema]:
 
 def singularize_stem(stem: str) -> str:
     """Singularize common English plural filename stems."""
+    if stem == "classes" or stem.endswith(("-classes", "_classes", "sses")):
+        return stem
     if stem.endswith("ies") and len(stem) > 3:
         return f"{stem[:-3]}y"
     if stem.endswith("s") and not stem.endswith("ss") and len(stem) > 1:

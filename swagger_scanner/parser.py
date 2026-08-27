@@ -1,5 +1,8 @@
 """Parse OpenAPI v3 schema."""
 
+from __future__ import annotations
+
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,6 +16,7 @@ class SchemaProperty:
     required: bool
     description: str
     constraints: list[str] = field(default_factory=list)
+    raw_schema: dict | None = None
 
 
 @dataclass
@@ -22,6 +26,7 @@ class Schema:
     name: str
     properties: list[SchemaProperty] = field(default_factory=list)
     type_str: str | None = None
+    raw_schema: dict | None = None
 
 
 @dataclass
@@ -68,6 +73,15 @@ def sanitize_name(name: str) -> str:
         Sanitized name valid for TypeScript
     """
     return name.replace("-", "_").replace(" ", "_")
+
+
+def to_pascal_case(text: str) -> str:
+    """Convert snake_case, kebab-case, or spaced string to PascalCase."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"[^a-zA-Z0-9_ -]", " ", text)
+    parts = re.split(r"[_ -]+", cleaned)
+    return "".join(p.capitalize() for p in parts if p)
 
 
 def get_ref_name(ref: str) -> str:
@@ -514,7 +528,12 @@ def parse_endpoints(openapi: dict, prefix: str = "") -> tuple[list[Endpoint], di
             request_body = None
             if "requestBody" in operation:
                 content = operation["requestBody"].get("content", {})
-                name_base = f"{operation_id}Request" if operation_id else f"{method}{path.replace('/', '_')}Request"
+                op_base = (
+                    to_pascal_case(operation_id)
+                    if operation_id
+                    else to_pascal_case(f"{method}_{path}")
+                )
+                name_base = f"{op_base}Request"
                 request_body = get_schema_from_content_with_inline(
                     content, name_base, openapi, inline_schemas, prefix
                 )
@@ -524,7 +543,12 @@ def parse_endpoints(openapi: dict, prefix: str = "") -> tuple[list[Endpoint], di
             for status_code in ["200", "201", "default"]:
                 if status_code in responses:
                     content = responses[status_code].get("content", {})
-                    name_base = f"{operation_id}Response" if operation_id else f"{method}{path.replace('/', '_')}Response"
+                    op_base = (
+                        to_pascal_case(operation_id)
+                        if operation_id
+                        else to_pascal_case(f"{method}_{path}")
+                    )
+                    name_base = f"{op_base}Response"
                     response = get_schema_from_content_with_inline(
                         content, name_base, openapi, inline_schemas, prefix
                     )
@@ -533,7 +557,12 @@ def parse_endpoints(openapi: dict, prefix: str = "") -> tuple[list[Endpoint], di
 
             parameters = None
             if "parameters" in operation:
-                name_base = operation_id if operation_id else f"{method}{path.replace('/', '_')}"
+                op_base = (
+                    to_pascal_case(operation_id)
+                    if operation_id
+                    else to_pascal_case(f"{method}_{path}")
+                )
+                name_base = op_base
                 parameters = parse_parameters_to_schema(
                     operation["parameters"], name_base, openapi, inline_schemas, prefix
                 )
@@ -601,6 +630,7 @@ def parse_schema(
         return Schema(
             name=name,
             type_str=openapi_type_to_ts(schema_def, openapi, prefix),
+            raw_schema=schema_def,
         )
 
     properties = []
@@ -636,10 +666,11 @@ def parse_schema(
                 required=prop_name in required_fields,
                 description=description,
                 constraints=constraints,
+                raw_schema=prop_schema,
             )
         )
 
-    return Schema(name=name, properties=properties)
+    return Schema(name=name, properties=properties, raw_schema=schema_def)
 
 
 def is_alias_schema(schema_def: dict) -> bool:

@@ -1,6 +1,6 @@
 # Swagger Scanner
 
-Simple Python CLI tool to scan OpenAPI v3 JSON and generate Markdown documentation with TypeScript interfaces.
+Simple Python CLI tool to scan OpenAPI v3 JSON and generate Markdown documentation with TypeScript interfaces or Dart models.
 
 ## Installation
 
@@ -25,10 +25,11 @@ python -m swagger_scanner http://localhost:8000/openapi.json -o docs/api
 | Option | Default | Description |
 |--------|---------|-------------|
 | `-o, --output` | `./docs` | Output directory path |
-| `--types-output` | - | Optional directory for generated `.ts` type modules. Omit this to generate Markdown only. |
-| `--types-filename-style` | `tag` | Type filename style: `tag` keeps tag names, `singular` writes simple singular filenames like `events` -> `event.ts`. |
+| `--types-output` | - | Optional directory for generated type modules (`.ts` or `.dart`). Omit this to generate Markdown only. |
+| `--types-lang` | `typescript` | Target language for generated types: `typescript` (or `ts`) or `dart`. |
+| `--types-filename-style` | `tag` | Type filename style: `tag` keeps tag names, `singular` writes singular filenames like `events` -> `event.ts` / `event.dart`. |
 | `--types-any` | `unknown` | Fallback TypeScript type for unknown OpenAPI schemas in generated modules: `unknown` or `any`. |
-| `--types-data-only` | `false` | Omit API response wrappers and shared API metadata/error schemas from generated `.ts` modules. |
+| `--types-data-only` | `false` | Omit API response wrappers and shared API metadata/error schemas from generated type modules. |
 
 ### Generate Markdown and TypeScript Types
 
@@ -36,6 +37,18 @@ python -m swagger_scanner http://localhost:8000/openapi.json -o docs/api
 python -m swagger_scanner http://localhost:8000/openapi.json \
   -o docs/api \
   --types-output src/lib/api/providers/core/types \
+  --types-lang typescript \
+  --types-filename-style singular \
+  --types-data-only
+```
+
+### Generate Markdown and Dart Models (Flutter)
+
+```bash
+python -m swagger_scanner http://localhost:8000/openapi.json \
+  -o docs/api \
+  --types-output lib/models \
+  --types-lang dart \
   --types-filename-style singular \
   --types-data-only
 ```

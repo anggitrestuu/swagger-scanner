@@ -1,5 +1,7 @@
 """Generate Markdown documentation from parsed OpenAPI."""
 
+from __future__ import annotations
+
 import re
 from collections import defaultdict
 
@@ -232,7 +234,7 @@ def get_related_schemas(
 
     while to_process:
         # Process in sorted order for deterministic output
-        name = sorted(to_process)[0]
+        name = min(to_process)
         to_process.remove(name)
         if name in processed:
             continue
