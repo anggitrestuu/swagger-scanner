@@ -168,6 +168,9 @@ def generate_ai_context_block(
     return "\n".join(lines)
 
 
+_TS_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def extract_schema_names(
     type_str: str | None, candidate_names: set[str]
 ) -> set[str]:
@@ -183,11 +186,11 @@ def extract_schema_names(
     if not type_str:
         return set()
 
-    matches = set()
-    for name in candidate_names:
-        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", type_str):
-            matches.add(name)
-    return matches
+    # Tokenize once and intersect with candidates. Scanning every candidate name
+    # with a regex was O(candidates × type_str) and made large OpenAPI syncs
+    # take minutes (hundreds of candidates × thousands of property type strings).
+    tokens = set(_TS_IDENTIFIER_RE.findall(type_str))
+    return tokens & candidate_names
 
 
 def get_nested_schema_names(schema: Schema, candidate_names: set[str]) -> set[str]:
