@@ -69,30 +69,41 @@ def tag_to_filename(tag: str) -> str:
     return tag.lower().replace(" ", "-").replace("_", "-")
 
 
-def tag_search_terms(tag: str) -> set[str]:
-    """Build simple searchable words for a tag name."""
-    terms = {
-        part.lower()
+def tag_part_forms(part: str) -> set[str]:
+    """Build acceptable word forms for one tag name part."""
+    part = part.lower()
+    forms = {part}
+    if part == "classes":
+        forms.add("class")
+    elif part.endswith("ies") and len(part) > 4:
+        forms.add(f"{part[:-3]}y")
+    elif part.endswith("s") and not part.endswith("ss") and len(part) > 4:
+        forms.add(part[:-1])
+    return forms
+
+
+def tag_required_match_terms(tag: str) -> list[set[str]]:
+    """Return per-part word forms; every part must match for a tag hit.
+
+    Multi-word tags like ``Student Auth`` require *all* parts (``student`` and
+    ``auth``), which avoids false links from generic words alone.
+    """
+    parts = [
+        part
         for part in re.split(r"[^A-Za-z0-9]+", tag)
         if len(part) >= 4
-    }
-
-    expanded = set(terms)
-    for term in terms:
-        if term.endswith("ies") and len(term) > 4:
-            expanded.add(f"{term[:-3]}y")
-        if term.endswith("s") and len(term) > 4:
-            expanded.add(term[:-1])
-
-    return expanded
+    ]
+    return [tag_part_forms(part) for part in parts]
 
 
-def collect_tag_context_text(
-    tag: str, endpoints: list[Endpoint], schemas: dict[str, Schema]
-) -> str:
-    """Collect searchable text for finding likely cross-module references."""
+def collect_endpoint_match_text(tag: str, endpoints: list[Endpoint]) -> str:
+    """Collect endpoint-only text used for cross-tag name matching.
+
+    Schema property descriptions are intentionally excluded: shared schemas such
+    as ``ApiError`` mention many domains and previously dirtied every module's
+    related-file list whenever any domain error code changed.
+    """
     parts = []
-
     for ep in endpoints:
         if tag not in ep.tags:
             continue
@@ -106,31 +117,97 @@ def collect_tag_context_text(
                 ep.response or "",
             ]
         )
-
-    for schema in schemas.values():
-        parts.append(schema.name)
-        for prop in schema.properties:
-            parts.extend([prop.name, prop.type_str, prop.description])
-
     return " ".join(part for part in parts if part).lower()
+
+
+def endpoint_mentions_tag(context: str, candidate: str) -> bool:
+    """True when endpoint text contains every distinctive part of ``candidate``."""
+    required = tag_required_match_terms(candidate)
+    if not required:
+        return False
+    return all(
+        any(re.search(rf"\b{re.escape(form)}\b", context) for form in forms)
+        for forms in required
+    )
+
+
+def schema_name_tokens(schema_name: str) -> set[str]:
+    """Split a schema identifier into lowercase PascalCase / snake_case tokens."""
+    tokens: set[str] = set()
+    for part in re.split(r"[^A-Za-z0-9]+", schema_name):
+        if not part:
+            continue
+        pieces = re.findall(
+            r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+",
+            part,
+        )
+        tokens.update(piece.lower() for piece in pieces if piece)
+    return tokens
+
+
+def schema_owned_by_tag(schema_name: str, tag: str) -> bool:
+    """True when a schema name appears owned by ``tag`` (e.g. StudentResponse).
+
+    Matching is token-based so short stems like ``quest`` do not falsely match
+    inside words such as ``Request``.
+    """
+    required = tag_required_match_terms(tag)
+    if not required:
+        return False
+    tokens = schema_name_tokens(schema_name)
+    return all(any(form in tokens for form in forms) for forms in required)
+
+
+def unwrap_response_schema_name(name: str) -> set[str]:
+    """Expand response envelope names to their inner payload type names."""
+    names = {name}
+    for prefix in ("ApiResponse_Vec_", "ApiResponse_"):
+        if name.startswith(prefix):
+            inner = name[len(prefix) :]
+            if inner:
+                names.add(inner)
+    return names
+
+
+def tag_endpoint_schema_refs(
+    tag: str, endpoints: list[Endpoint], all_schema_names: set[str]
+) -> set[str]:
+    """Schema names referenced by a tag's endpoints, excluding shared wrappers."""
+    from .ts_generator import is_data_only_excluded_schema_name
+
+    refs: set[str] = set()
+    for ep in endpoints:
+        if tag not in ep.tags:
+            continue
+        for field in (ep.parameters, ep.request_body, ep.response):
+            for name in extract_schema_names(field, all_schema_names):
+                refs.update(unwrap_response_schema_name(name))
+    return {name for name in refs if not is_data_only_excluded_schema_name(name)}
 
 
 def find_related_tags(
     tag: str,
     endpoints: list[Endpoint],
-    schemas: dict[str, Schema],
+    all_schema_names: set[str],
     all_tags: list[str],
 ) -> list[str]:
-    """Find likely related tags mentioned by the current tag's endpoints/schemas."""
-    context = collect_tag_context_text(tag, endpoints, schemas)
+    """Find tags related via endpoint mentions or owned schema references.
+
+    Relatedness is structural and local to this tag's endpoints so adding or
+    changing an unrelated module does not rewrite every Markdown file.
+    """
+    my_refs = tag_endpoint_schema_refs(tag, endpoints, all_schema_names)
+    my_text = collect_endpoint_match_text(tag, endpoints)
     related = []
 
     for candidate in sorted(all_tags):
         if candidate == tag:
             continue
 
-        terms = tag_search_terms(candidate)
-        if any(re.search(rf"\b{re.escape(term)}\b", context) for term in terms):
+        owns_referenced_schema = any(
+            schema_owned_by_tag(name, candidate) for name in my_refs
+        )
+        if owns_referenced_schema or endpoint_mentions_tag(my_text, candidate):
             related.append(candidate)
 
     return related
@@ -139,7 +216,7 @@ def find_related_tags(
 def generate_ai_context_block(
     tag: str,
     endpoints: list[Endpoint],
-    schemas: dict[str, Schema],
+    all_schema_names: set[str],
     all_tags: list[str],
 ) -> str:
     """Generate a short context note for AI-assisted coding."""
@@ -154,7 +231,7 @@ def generate_ai_context_block(
         "",
     ]
 
-    related_tags = find_related_tags(tag, endpoints, schemas, all_tags)
+    related_tags = find_related_tags(tag, endpoints, all_schema_names, all_tags)
     if related_tags:
         links = [
             f"[{format_tag_name(related)}](./{tag_to_filename(related)}.md)"
@@ -259,6 +336,7 @@ def generate_tag_markdown(
     schemas: dict[str, Schema],
     all_tags: list[str],
     prefix: str = "",
+    all_schema_names: set[str] | None = None,
 ) -> str:
     """Generate Markdown for a single tag.
 
@@ -268,16 +346,18 @@ def generate_tag_markdown(
         schemas: Related schemas for this tag
         all_tags: All tag names in the OpenAPI spec
         prefix: Prefix for TypeScript interfaces
+        all_schema_names: All schema names in the OpenAPI spec (for related-tag detection)
 
     Returns:
         Markdown content for this tag
     """
     formatted_tag = format_tag_name(tag)
+    schema_names = all_schema_names if all_schema_names is not None else set(schemas)
 
     lines = [
         f"# {formatted_tag} API",
         "",
-        generate_ai_context_block(tag, endpoints, schemas, all_tags),
+        generate_ai_context_block(tag, endpoints, schema_names, all_tags),
         "---",
         "",
         "## API Endpoints",
@@ -328,11 +408,19 @@ def generate_per_tag_markdown(
 
     result = {}
 
-    for tag in sorted(tags.keys()):
+    all_schema_names = set(schemas)
+    all_tags = sorted(tags.keys())
+
+    for tag in all_tags:
         filename = f"{tag_to_filename(tag)}.md"
         related_schemas = get_related_schemas(endpoints, tag, schemas)
         content = generate_tag_markdown(
-            tag, endpoints, related_schemas, sorted(tags.keys()), prefix
+            tag,
+            endpoints,
+            related_schemas,
+            all_tags,
+            prefix,
+            all_schema_names=all_schema_names,
         )
         result[filename] = content
 
