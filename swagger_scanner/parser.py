@@ -96,8 +96,40 @@ def get_ref_name(ref: str) -> str:
     return sanitize_name(ref.split("/")[-1])
 
 
+_ANNOTATION_KEYS = frozenset(
+    {"description", "title", "example", "examples", "deprecated", "externalDocs"}
+)
+
+
+def strip_schema_annotations(value: Any) -> Any:
+    """Return a copy of a schema without keys that do not change its shape."""
+    if isinstance(value, dict):
+        return {
+            key: strip_schema_annotations(item)
+            for key, item in value.items()
+            if key not in _ANNOTATION_KEYS
+        }
+    if isinstance(value, list):
+        return [strip_schema_annotations(item) for item in value]
+    return value
+
+
 def find_matching_schema(inline_schema: dict, openapi: dict) -> str | None:
     """Try to find a matching schema from components for an inline schema.
+
+    Generators such as utoipa inline a component wholesale inside generic
+    wrappers (``ApiResponse_Foo.data``), so a match is decided by the whole
+    schema, nested ``$ref``s included, not by property names alone: two
+    components may share the same property names (``{ items }``) with
+    different item types.
+
+    Matching order:
+
+    1. A component identical to the inline schema.
+    2. A component identical once descriptions, titles and examples are
+       ignored.
+    3. Otherwise the first component, by name, with the same property and
+       required names (the original behavior, kept for compatibility).
 
     Args:
         inline_schema: Inline schema object with properties
@@ -117,19 +149,34 @@ def find_matching_schema(inline_schema: dict, openapi: dict) -> str | None:
 
     schemas = openapi.get("components", {}).get("schemas", {})
 
+    name_matches = []
     for name in sorted(schemas.keys()):
         schema_def = schemas[name]
+        if not isinstance(schema_def, dict):
+            continue
         schema_props = set(schema_def.get("properties", {}).keys())
         schema_required = set(schema_def.get("required", []))
 
         # Match by required fields and properties
         if inline_required and schema_required:
             if inline_required == schema_required and inline_props == schema_props:
-                return name
+                name_matches.append(name)
         elif inline_props == schema_props:
+            name_matches.append(name)
+
+    if not name_matches:
+        return None
+
+    for name in name_matches:
+        if schemas[name] == inline_schema:
             return name
 
-    return None
+    inline_shape = strip_schema_annotations(inline_schema)
+    for name in name_matches:
+        if strip_schema_annotations(schemas[name]) == inline_shape:
+            return name
+
+    return name_matches[0]
 
 
 def openapi_type_to_ts(
@@ -540,7 +587,7 @@ def parse_endpoints(openapi: dict, prefix: str = "") -> tuple[list[Endpoint], di
 
             response = None
             responses = operation.get("responses", {})
-            for status_code in ["200", "201", "default"]:
+            for status_code in ["200", "201", "202", "default"]:
                 if status_code in responses:
                     content = responses[status_code].get("content", {})
                     op_base = (
