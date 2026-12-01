@@ -44,6 +44,17 @@ def normalize_comment(value: str) -> str:
     return " ".join(value.split())
 
 
+TS_IDENTIFIER = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+
+def property_key(name: str) -> str:
+    """Quote a property name that is not a valid TypeScript identifier (e.g. `Last-Event-ID`)."""
+    if TS_IDENTIFIER.match(name):
+        return name
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 def apply_any_type(type_str: str, any_type: str) -> str:
     """Replace generated `any` tokens when callers prefer a safer fallback type."""
     if any_type == "any":
@@ -78,7 +89,7 @@ def generate_interface(
         optional = "" if prop.required else "?"
         comment = generate_property_comment(prop)
         type_str = apply_any_type(prop.type_str, any_type)
-        lines.append(f"  {prop.name}{optional}: {type_str};{comment}")
+        lines.append(f"  {property_key(prop.name)}{optional}: {type_str};{comment}")
 
     lines.append("}")
 
